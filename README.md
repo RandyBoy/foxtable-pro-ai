@@ -111,12 +111,19 @@ ai.SetSpeech("https://api.deepseek.com/v1/tools/asr", "", key)   ' 语音输入,
 
 ### 4. 让 AI 懂业务
 
-- `ai.Instructions`：追加给 AI 的口径，如"销售额不含退货"。
+- `ai.Instructions`：追加给 AI 的口径，如"销售额不含退货"。日期和提问人会自动带上，不用写。
 - 技能库：放在工程目录下的 `ai\`（可用 `ai.SkillsFolder` 改位置），改完不用重开工程。
   - `ai\SKILL.md` 写系统概况、术语和口径，每次都会给 AI。
   - 按模块另写 `ai\<模块>\SKILL.md`，AI 按需读取；用 `roles:` 限定只给部分角色看。
   - 起草技能库时，可以让 AI 客户端加载 [skills/foxtable-proai-skills](skills/foxtable-proai-skills/SKILL.md) 这个技能（它要用到 Foxtable Pro 的 MCP 工具）。
 - `ai.IncludeScene`：默认会带上谁在问、当前窗口、当前行或选中行，用户可以直接说"这张单""选中的这些"。
+- `ai.SetScene(显示名称, 现场内容)`：自己指定现场。显示名称显示在面板输入框下方，现场内容给 AI 看；某项传 `Nothing` 则自动读取，传 `""` 则不带。设置后一直有效，换窗口时重设，或用 `ai.ClearScene()` 恢复自动。
+
+  ```vb
+  ' 订单窗口的 CurrentChanged 事件
+  Dim r As Row = Tables("订单").Current
+  If r IsNot Nothing Then ai.SetScene("订单 " & r("订单号"), "- 用户正在编辑订单 " & r("订单号") & ", 客户 " & r("客户"))
+  ```
 
 ### 5. 业务工具（内部函数）
 

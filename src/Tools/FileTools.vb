@@ -1,6 +1,7 @@
 Namespace AI
 
     ''' 读用户上传的表格文件 (提问时只给了前 20 行)。
+    ''' 允许发文件 (AllowFiles) 就一直有这个工具, 不等用户上传了才出现: 工具定义在对话中途变了, 整段历史的前缀缓存都会失效。
     Friend NotInheritable Class FileTools
         Implements IToolSet
 
@@ -8,20 +9,23 @@ Namespace AI
         Private Const MAX_ROWS As Integer = 200
 
         Private ReadOnly _files As AttachmentStore
+        Private ReadOnly _enabled As Boolean
 
-        Public Sub New(files As AttachmentStore)
+        ''' enabled: 允许用户发表格文件 (ProAI.AllowFiles)。
+        Public Sub New(files As AttachmentStore, enabled As Boolean)
             _files = files
+            _enabled = enabled
         End Sub
 
         Public Function Owns(name As String) As Boolean Implements IToolSet.Owns
-            Return name = READ_FILE AndAlso _files IsNot Nothing AndAlso _files.HasSheets
+            Return name = READ_FILE AndAlso _enabled AndAlso _files IsNot Nothing
         End Function
 
         Public Function Definitions() As List(Of JObject) Implements IToolSet.Definitions
             Dim list As New List(Of JObject)
             If Not Owns(READ_FILE) Then Return list
             list.Add(ReadTools.Fn(READ_FILE,
-                "读用户上传的表格文件的若干行 (提问时只附了前 20 行), 一次最多 " & MAX_ROWS & " 行。要导入时不必读完, 用 import_rows 按列对应导入。",
+                "读用户上传的表格文件的若干行 (提问时只附了前 20 行), 一次最多 " & MAX_ROWS & " 行。",
                 New JObject From {
                     {"file", New JObject From {{"type", "string"}, {"description", "文件编号, 如 f1"}}},
                     {"sheet", New JObject From {{"type", "string"}, {"description", "工作表名, 不填为第一个"}}},

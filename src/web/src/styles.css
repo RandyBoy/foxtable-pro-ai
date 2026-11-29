@@ -585,6 +585,16 @@ textarea:focus-visible {
   max-width: 788px;
   margin: 0 auto;
 }
+/* 输入框下面: 用户在看什么 (AI 能看到的现场) */
+.composer-wrap > .scene {
+  margin: 6px 6px -6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .composer-wrap > .attachments {
   justify-content: flex-start;
   max-width: none;

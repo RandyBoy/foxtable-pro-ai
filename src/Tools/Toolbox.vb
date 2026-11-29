@@ -62,12 +62,13 @@ Namespace AI
         Private ReadOnly _onWrite As Action(Of JObject)
 
         Public Sub New(confirm As Func(Of JObject, Boolean), cancelled As Func(Of Boolean), onWrite As Action(Of JObject), files As AttachmentStore,
-                       Optional results As ResultStore = Nothing)
+                       Optional results As ResultStore = Nothing, Optional conversation As Integer = 0)
             _confirm = confirm
             _cancelled = cancelled
             _onWrite = onWrite
             Me.Files = files
             Me.Results = results
+            Me.Conversation = conversation
         End Sub
 
         ''' 弹确认卡片并等用户点击 (后台线程上阻塞)。确认返回 True; 拒绝或本轮被取消返回 False。
@@ -91,6 +92,9 @@ Namespace AI
 
         ''' 这段对话里查出的、可以画图的结果 (make_chart 按 result_id 引用); 不能出图时为 Nothing。
         Public ReadOnly Results As ResultStore
+
+        ''' 这段对话的编号 (ChatSession.Conversation): 每次新对话都变。fill_form 只接着填本段对话里新建的单。
+        Public ReadOnly Conversation As Integer
     End Class
 
     ''' "在狐表中打开": 哪张表的哪些行。有筛选表达式就用它 (用户在狐表里看到的也是条件), 否则按 _Identify 筛。

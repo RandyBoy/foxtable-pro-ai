@@ -28,6 +28,9 @@ const config: Config = {
   charts: true,
 };
 
+/** 面板底部显示的用户在看什么 */
+const MOCK_SCENE = "订单管理 · 订单 · D2026112901";
+
 const salesTable: ResultTable = {
   title: "订单",
   columns: ["产品", "金额 合计", "行数"],
@@ -348,7 +351,7 @@ export function createMockHost(): Host {
           }
           setTimeout(() => {
             subs.forEach((cb) =>
-              cb({ type: "snapshot", config, busy: st.busy, messages: structuredClone(st.messages), draft: structuredClone(st.draft ?? []) }),
+              cb({ type: "snapshot", config, busy: st.busy, messages: structuredClone(st.messages), draft: structuredClone(st.draft ?? []), scene: MOCK_SCENE }),
             );
             // ?ask=问题: 打开就提问, 方便调界面和截图
             const ask = new URLSearchParams(location.search).get("ask");
@@ -365,7 +368,7 @@ export function createMockHost(): Host {
           cancel();
           st = { messages: [], busy: false, seq: st.seq };
           save();
-          subs.forEach((cb) => cb({ type: "snapshot", config, busy: false, messages: [], draft: [] }));
+          subs.forEach((cb) => cb({ type: "snapshot", config, busy: false, messages: [], draft: [], scene: MOCK_SCENE }));
           break;
         case "confirm":
           confirmWait?.(msg.ok);

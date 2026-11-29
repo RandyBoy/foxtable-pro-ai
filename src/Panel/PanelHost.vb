@@ -323,7 +323,13 @@ Namespace AI
 
         Private Sub OnWebMessage(msg As JObject)
             If CStr(msg("type")) = "ready" Then
+                _ai.RefreshScene()
                 _web?.Post(_session.Snapshot())
+                Return
+            End If
+            ' 面板获得焦点 (用户要提问了): 重读用户在看什么, 更新底部的名称
+            If CStr(msg("type")) = "focus" Then
+                _ai.RefreshScene()
                 Return
             End If
             If CStr(msg("type")) = "openUrl" Then

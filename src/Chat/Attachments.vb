@@ -117,7 +117,11 @@ Namespace AI
 
         Public Function [Get](idOrName As String) As Attachment
             Dim a = Find(idOrName)
-            If a Is Nothing Then Throw New ToolArgumentException("没有文件 """ & idOrName & """。用户上传的文件: " & String.Join("、", All().Select(Function(x) x.Id & "「" & x.Name & "」")))
+            If a Is Nothing Then
+                Dim uploaded = All()
+                If uploaded.Count = 0 Then Throw New ToolArgumentException("用户还没有上传文件。")
+                Throw New ToolArgumentException("没有文件 """ & idOrName & """。用户上传的文件: " & String.Join("、", uploaded.Select(Function(x) x.Id & "「" & x.Name & "」")))
+            End If
             Return a
         End Function
 
