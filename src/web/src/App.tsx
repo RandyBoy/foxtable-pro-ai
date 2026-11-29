@@ -40,13 +40,19 @@ export function App() {
   useEffect(() => {
     const off = host.subscribe(dispatch);
     host.post({ type: "ready" });
+    // 面板获得焦点 (用户回来要提问了): 让 DLL 重读用户在看什么, 更新底部的名称
+    const onFocus = () => host.post({ type: "focus" });
+    window.addEventListener("focus", onFocus);
     window.__proai = {
       state: () => stateRef.current,
       send: (text) => host.post({ type: "send", text }),
       confirm: (id, ok) => host.post({ type: "confirm", id, ok }),
       open: (id) => host.post({ type: "open", id }),
     };
-    return off;
+    return () => {
+      off();
+      window.removeEventListener("focus", onFocus);
+    };
   }, []);
 
   useEffect(() => {
@@ -140,6 +146,7 @@ export function App() {
         disabled={!state.connected}
         config={state.config}
         draft={state.draft}
+        scene={state.scene}
         onSend={send}
         onFiles={addFiles}
         onNotice={(text, level) => dispatch({ type: "_notice", text, level })}
@@ -470,6 +477,8 @@ function Composer(props: {
   disabled: boolean;
   config: Config;
   draft: Attachment[];
+  /** 用户在看什么, 显示在输入框下面; 空串不显示 */
+  scene: string;
   onSend: (t: string) => void;
   onFiles: (files: File[]) => void;
   onNotice: (text: string, level?: "error" | "info") => void;
@@ -636,6 +645,11 @@ function Composer(props: {
           )}
         </div>
       </div>
+      {props.scene && (
+        <div className="scene" title={"AI 能看到的现场: " + props.scene}>
+          当前：{props.scene}
+        </div>
+      )}
     </div>
   );
 }

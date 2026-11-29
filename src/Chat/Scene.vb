@@ -49,32 +49,74 @@ Namespace AI
         End Function
     End Class
 
-    ''' 当前现场: 面板在哪个窗口、当前表的当前行和选中行。每轮开始时在界面线程上读。
-    ''' 行数据只给这个用户放行的表和列。
-    ''' 现场随用户点选随时会变, 放在用户消息里而不放进系统提示词: 系统提示词不变, 模型服务的前缀缓存才能命中整段历史。
+    ''' 用户在看什么: 给 AI 的现场内容 (窗口、表、行), 和面板底部给用户看的名称。
+    Friend NotInheritable Class SceneLocation
+        ''' 给 AI 的, 一行一项 ("- 面板所在窗口: …"); 没有可说的为空串
+        Public Text As String = ""
+        ''' 面板底部显示的, 如 "订单管理 · 订单 · D2026112901"; 为空不显示
+        Public Label As String = ""
+    End Class
+
+    ''' 当前现场: 今天的日期、谁在问、用户在看什么 (面板在哪个窗口、当前表的当前行和选中行)。每轮开始时在界面线程上读。
+    ''' 行数据只给这个用户放行的表和列。用户在看什么也可以由开发者指定 (ProAI.SetScene)。
+    ''' 现场附在用户消息里, 变了才再给一次 (ChatSession.WithScene), 不放进系统提示词: 日期每天变、提问的人每人不同、
+    ''' 点选随时会变, 放在系统提示词里会让整段历史的前缀缓存失效, 不同用户、不同日子也共用不了系统提示词和工具定义。
     Friend NotInheritable Class Scene
 
         Private Const MAX_SELECTED_ROWS As Integer = 10
+        Private Const MAX_LABEL_VALUE As Integer = 24
 
-        ''' 谁在问, 只给用户名 (放进系统提示词: 换人时对话会清空, 一段对话里不变)。
-        ''' 不给角色: 权限已经体现在能用的表、列、工具和技能里, 模型不需要知道角色。
-        Public Shared Function WhoText(who As Who) As String
-            Return If(who.Name = "", "(未登录)", who.Name)
-        End Function
-
-        ''' 面板所在窗口和用户正在看的表、行; 都没有时为空串。
-        Public Shared Function Describe(windowName As String, tables As List(Of TableInfo)) As String
+        ''' 完整的一份现场, 总有日期这一行。who 为 Nothing 时不给提问的人; location: 用户在看什么 (Locate 或开发者指定的)。
+        ''' 只给用户名不给角色: 权限已经体现在能用的表、列、工具和技能里, 模型不需要知道角色。
+        Public Shared Function Compose(today As Date, who As Who, location As String) As String
             Dim sb As New StringBuilder()
-            If Not String.IsNullOrEmpty(windowName) Then sb.Append("- 面板所在窗口: ").AppendLine(windowName)
-            Try
-                AppendCurrentTable(sb, tables)
-            Catch
-                ' 主界面没有表或读不到时略过
-            End Try
+            sb.Append("- 今天: ").Append(today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).Append(" ").
+               AppendLine(CultureInfo.GetCultureInfo("zh-CN").DateTimeFormat.GetDayName(today.DayOfWeek))
+            If who IsNot Nothing Then sb.Append("- 提问的人: ").AppendLine(If(who.Name = "", "(未登录)", Clean(who.Name)))
+            If Not String.IsNullOrEmpty(location) Then
+                sb.Append(location)
+                If Not location.EndsWith(vbLf, StringComparison.Ordinal) Then sb.AppendLine()
+            End If
             Return sb.ToString()
         End Function
 
-        Private Shared Sub AppendCurrentTable(sb As StringBuilder, tables As List(Of TableInfo))
+        ''' 内置规则: 面板所在窗口和用户正在看的表、行。
+        Public Shared Function Locate(windowName As String, tables As List(Of TableInfo)) As SceneLocation
+            Dim sb As New StringBuilder()
+            Dim label As New List(Of String)
+            If Not String.IsNullOrEmpty(windowName) Then
+                sb.Append("- 面板所在窗口: ").AppendLine(Clean(windowName))
+                label.Add(Clean(windowName))
+            End If
+            Try
+                AppendCurrentTable(sb, label, tables)
+            Catch
+                ' 主界面没有表或读不到时略过
+            End Try
+            Return New SceneLocation With {.Text = sb.ToString(), .Label = String.Join(" · ", label)}
+        End Function
+
+        ''' 开发者给的现场内容: 统一换行, 去掉能冒充现场边界的标签。开发者写的内容可信, 其余照原样。
+        Public Shared Function FromDeveloper(text As String) As String
+            If String.IsNullOrWhiteSpace(text) Then Return ""
+            Dim s = text.Replace(vbCrLf, vbLf).Replace(vbCr, vbLf).Trim(ChrW(10), " "c)
+            s = s.Replace("<当前现场>", "‹当前现场›").Replace("</当前现场>", "‹/当前现场›")
+            Return s & vbLf
+        End Function
+
+        ''' 开发者给的显示名称: 一行。
+        Public Shared Function LabelFromDeveloper(text As String) As String
+            If text Is Nothing Then Return ""
+            Return text.Replace(vbCrLf, " ").Replace(vbLf, " ").Replace(vbCr, " ").Trim()
+        End Function
+
+        ' 去掉换行、转义尖括号: 换行会打乱现场的格式, 尖括号可能拼出 </当前现场> 冒充用户的话
+        Private Shared Function Clean(s As String) As String
+            Return s.Replace(vbCrLf, " ").Replace(vbLf, " ").Replace(vbCr, " ").Replace("<", "‹").Replace(">", "›").Trim()
+        End Function
+
+        Private Shared Sub AppendCurrentTable(sb As StringBuilder, label As List(Of String), tables As List(Of TableInfo))
+            If tables Is Nothing Then Return
             Dim t = Fx.Global("CurrentTable")
             If t Is Nothing Then Return
             Dim dt = Fx.Get(t, "DataTable")
@@ -85,6 +127,7 @@ Namespace AI
             sb.Append("- 用户正在看的表: ").Append(info.Display)
             If tableName <> info.Name Then sb.Append(" (窗口里的表 ").Append(tableName).Append(")")
             sb.AppendLine()
+            label.Add(If(String.IsNullOrEmpty(info.Caption), info.Name, info.Caption))
             Dim rows = Fx.Get(t, "Rows")
             Dim count = CInt(Fx.Get(rows, "Count"))
             If count = 0 Then
@@ -106,8 +149,15 @@ Namespace AI
                 For i = top To Math.Min(bottom, top + MAX_SELECTED_ROWS - 1)
                     sb.Append("  - ").AppendLine(RowText(RowAt(rows, i), info))
                 Next
+                label.Add("选中 " & selected & " 行")
             ElseIf pos >= 0 AndAlso pos < count Then
-                sb.Append("  当前行: ").AppendLine(RowText(RowAt(rows, pos), info))
+                Dim parts = RowParts(RowAt(rows, pos), info)
+                sb.Append("  当前行: ").AppendLine(String.Join(", ", parts.Select(Function(p) p.Key & "=" & p.Value)))
+                ' 底部显示当前行的第一个值 (通常是单号、名称), 太长截断
+                If parts.Count > 0 Then
+                    Dim v = parts(0).Value
+                    label.Add(If(v.Length > MAX_LABEL_VALUE, v.Substring(0, MAX_LABEL_VALUE) & "…", v))
+                End If
             End If
         End Sub
 
@@ -115,10 +165,14 @@ Namespace AI
             Return rows.GetType().GetProperty("Item", {GetType(Integer)}).GetValue(rows, New Object() {index})
         End Function
 
-        ' 只列放行的列, 空值略去
         Private Shared Function RowText(row As Object, info As TableInfo) As String
+            Return String.Join(", ", RowParts(row, info).Select(Function(p) p.Key & "=" & p.Value))
+        End Function
+
+        ' 只列放行的列, 空值略去; 按列的顺序
+        Private Shared Function RowParts(row As Object, info As TableInfo) As List(Of KeyValuePair(Of String, String))
             Dim dr = Fx.Get(row, "DataRow")
-            Dim parts As New List(Of String)
+            Dim parts As New List(Of KeyValuePair(Of String, String))
             For Each c In info.Columns
                 Dim v As Object
                 Try
@@ -136,13 +190,13 @@ Namespace AI
                 Else
                     s = v.ToString()
                 End If
-                ' 值是用户录的数据: 换行会打乱现场的格式, 尖括号可能拼出 </当前现场> 冒充用户的话
-                s = s.Replace(vbCrLf, " ").Replace(vbLf, " ").Replace(vbCr, " ").Replace("<", "‹").Replace(">", "›").Trim()
+                ' 值是用户录的数据
+                s = Clean(s)
                 If s = "" Then Continue For
                 If s.Length > 60 Then s = s.Substring(0, 60) & "…"
-                parts.Add(c.Name & "=" & s)
+                parts.Add(New KeyValuePair(Of String, String)(c.Name, s))
             Next
-            Return String.Join(", ", parts)
+            Return parts
         End Function
     End Class
 End Namespace

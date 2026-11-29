@@ -13,6 +13,8 @@ Namespace AI
 
         Private Const MAX_RETRIES As Integer = 2
         Private Const MAX_DRAFT As Integer = 6
+        ''' 丢掉过整轮历史时补在提示词 "## 背景" 一节末尾的一条。
+        Private Const DROPPED_NOTE As String = "- 更早的对话内容已省略; 用户提到你看不到的前文时, 请用户重新说明。" & vbLf
         Private Shared ReadOnly ConfirmTimeout As TimeSpan = TimeSpan.FromMinutes(30)
 
         Private ReadOnly _ai As ProAI
@@ -24,10 +26,15 @@ Namespace AI
         Private _seq As Integer
         ' 这段对话是谁的 (Who.Key)。换人时清掉, 上一个人查到的数据不留在历史里
         Private _owner As String
-        ' 历史被裁剪过: 提示词里告诉模型更早的内容已省略
-        Private _trimmed As Boolean
-        ' 历史里最近一次给模型的现场 (空串: 给过 "没有在看的表"); Nothing: 还没给过, 或给过的那轮已被裁掉
+        ' 丢掉过整轮历史: 提示词里告诉模型更早的对话已省略。只省略了工具结果、思考过程不算, 占位文字已经说明
+        Private _dropped As Boolean
+        ' 历史里最近一次给模型的现场; Nothing: 还没给过, 或给过的那轮已被裁掉
         Private _lastScene As String
+        ' 这段对话固定下来的系统提示词 (不含丢掉历史的那条补充) 和工具定义; Nothing: 还没有完成过一轮。见 Send
+        Private _prompt As String
+        Private _toolDefs As List(Of JObject)
+        ' 面板底部显示的用户在看什么 (ProAI.RefreshScene 更新); 不属于某段对话, 新对话不清
+        Private _sceneLabel As String = ""
         ' 上传过的文件 (整段对话可用) 和还没发出去的附件
         Private ReadOnly _files As New AttachmentStore()
         Private ReadOnly _draft As New List(Of Attachment)
@@ -48,11 +55,19 @@ Namespace AI
             Public Question As String
             ''' 交给模型的用户消息: 文本, 或带图片的内容数组
             Public UserContent As Object
-            ''' 这轮附在用户消息里的现场; Nothing: 没附 (没变或不带现场)。这轮完成后记为最近一次给的现场
+            ''' 这轮附在用户消息里的现场; Nothing: 没附 (和上次给的一样)。这轮完成后记为最近一次给的现场
             Public Scene As String
             Public Caller As LLMCaller
             Public Tools As Toolbox
+            ''' 发给模型的系统提示词 (BasePrompt 加上丢掉历史的补充)
             Public Prompt As String
+            ''' 这轮发给模型的提示词 (不含丢掉历史的补充) 和工具定义, 这轮完成后固定为这段对话的 (见 Send)
+            Public BasePrompt As String
+            Public Definitions As List(Of JObject)
+            ''' Definitions 里的工具名: 模型只能调这些
+            Public ToolNames As HashSet(Of String)
+            ''' 给模型的历史丢掉过整轮 (这轮或之前)。这轮完成后记为这段对话的
+            Public Dropped As Boolean
             Public History As JArray
             Public Log As JObject
             ' 下面几个跨线程读写
@@ -112,8 +127,19 @@ Namespace AI
                 {"config", _ai.ConfigJson()},
                 {"busy", _turn IsNot Nothing},
                 {"messages", New JArray(_messages.Select(Function(m) m.DeepClone()).Cast(Of Object)().ToArray())},
-                {"draft", DraftJson()}}
+                {"draft", DraftJson()},
+                {"scene", _sceneLabel}}
         End Function
+
+        ''' 更新面板底部显示的用户在看什么, 变了才推给网页。
+        Public Sub SetSceneLabel(label As String)
+            label = If(label, "")
+            SyncLock _lock
+                If label = _sceneLabel Then Return
+                _sceneLabel = label
+                _outbox.Enqueue(New JObject From {{"type", "scene"}, {"label", label}})
+            End SyncLock
+        End Sub
 
         Private Function DraftJson() As JArray
             Return New JArray(_draft.Select(Function(a) a.ToJson()).Cast(Of Object)().ToArray())
@@ -167,8 +193,10 @@ Namespace AI
         Private Sub ClearLocked()
             _messages.Clear()
             _history = New JArray()
-            _trimmed = False
+            _dropped = False
             _lastScene = Nothing
+            _prompt = Nothing
+            _toolDefs = Nothing
             _owner = Nothing
             _files.Clear()
             _draft.Clear()
@@ -297,7 +325,6 @@ Namespace AI
                 ' 谁在问、表结构、技能库、现场每轮重读: 读狐表对象要在界面线程, 这里正是
                 setup = _ai.PrepareTurn(_files)
                 turn.Tools = setup.Tools
-                turn.Prompt = setup.Prompt
             Catch ex As Exception
                 problem = ex.Message
             End Try
@@ -316,15 +343,28 @@ Namespace AI
                 If setup IsNot Nothing AndAlso _owner IsNot Nothing AndAlso _owner <> setup.Who.Key Then ClearLocked()
                 If setup IsNot Nothing Then _owner = setup.Who.Key
                 If problem Is Nothing Then
+                    ' 一段对话完成过一轮后, 系统提示词和工具定义就固定下来, 新对话 (NewChat、换人) 才换:
+                    ' 两者都在整段历史前面, 改一个字整段缓存都失效。所以系统说明、技能库概况、新放行的表和工具都从下一段对话起生效。
+                    ' 只是给模型看的定义固定, 执行时仍按这一轮的权限 (turn.Tools) 检查, 收回的工具调不了 (见 RunTool)。
+                    turn.BasePrompt = If(_prompt, setup.Prompt)
+                    turn.Definitions = If(_toolDefs, setup.Tools.Definitions())
+                    turn.ToolNames = New HashSet(Of String)(turn.Definitions.Select(Function(d) CStr(d.SelectToken("function.name"))), StringComparer.Ordinal)
                     Dim trimmed, dropped As Boolean
-                    Dim budget = Math.Max(2000, _ai.MaxContextChars - turn.Prompt.Length - text.Length - If(setup.Scene, "").Length)
+                    Dim budget = Math.Max(2000, _ai.MaxContextChars - turn.BasePrompt.Length - text.Length - setup.Scene.Length)
                     turn.History = HistoryTrimmer.Trim(_history, budget, trimmed, dropped)
-                    If trimmed Then _trimmed = True
+                    ' 丢掉整轮时历史开头本来就变了, 缓存反正命中不了, 这时补一条提示不额外费; 只省略工具结果时不动提示词。
+                    ' 这一轮失败或取消时历史不变, 下一轮按原历史重新裁剪, 所以 _dropped 在这一轮完成时才记 (见 Complete)
+                    turn.Dropped = dropped OrElse _dropped
+                    turn.Prompt = turn.BasePrompt
                     ' 提示词以 "## 背景" 一节结尾, 补成其中一条
-                    If _trimmed Then turn.Prompt &= "- 更早的对话内容已省略; 用户提到你看不到的前文时, 请用户重新说明。" & vbLf
+                    If turn.Dropped Then turn.Prompt &= DROPPED_NOTE
                     ' 丢掉的轮次里可能有最近一次给的现场, 重新给一次
                     If dropped Then _lastScene = Nothing
                     turn.UserContent = UserContent(WithScene(text, setup.Scene, turn), attachments)
+                End If
+                If setup IsNot Nothing AndAlso setup.SceneLabel <> _sceneLabel Then
+                    _sceneLabel = If(setup.SceneLabel, "")
+                    _outbox.Enqueue(New JObject From {{"type", "scene"}, {"label", _sceneLabel}})
                 End If
                 _draft.Clear()
                 _messages.Add(user)
@@ -344,14 +384,28 @@ Namespace AI
             Return True
         End Function
 
-        ''' 现场和上次给模型的不同时, 附在问题前面 (在锁内调用)。scene: 本轮的现场, 不带现场时为 Nothing。
+        ''' 现场和上次给模型的不同时, 附在问题前面 (在锁内调用)。scene: 本轮完整的现场 (Scene.Compose, 总有日期)。
         ''' 附过的现场留在历史里, 没变就不再重复; 系统提示词因此每轮不变, 前缀缓存能命中整段历史。
         Private Function WithScene(text As String, scene As String, turn As Turn) As String
-            If scene Is Nothing Then Return text
-            If _lastScene Is Nothing AndAlso scene = "" Then Return text
-            If scene = _lastScene Then Return text
+            If String.IsNullOrEmpty(scene) OrElse scene = _lastScene Then Return text
             turn.Scene = scene
-            Return "<当前现场>" & vbLf & If(scene = "", "(没有在看的表)" & vbLf, scene) & "</当前现场>" & vbLf & vbLf & text
+            Return "<当前现场>" & vbLf & scene & "</当前现场>" & vbLf & vbLf & text
+        End Function
+
+        ''' 下一轮会用的系统提示词 (自测用)。在界面线程上调用。
+        Public Function PreviewPrompt(setup As TurnSetup) As String
+            SyncLock _lock
+                Dim p = If(_prompt, setup.Prompt)
+                If _dropped Then p &= DROPPED_NOTE
+                Return p
+            End SyncLock
+        End Function
+
+        ''' 下一轮会给模型的工具定义 (自测用)。在界面线程上调用。
+        Public Function PreviewTools(setup As TurnSetup) As List(Of JObject)
+            SyncLock _lock
+                Return If(_toolDefs, setup.Tools.Definitions())
+            End SyncLock
         End Function
 
         ''' 用户消息: 表格附上前几行; 有图片时用 OpenAI 的内容数组。
@@ -577,7 +631,7 @@ Namespace AI
         Private Function NewCaller(turn As Turn) As LLMCaller
             Dim c = Llm.CloneConfig(_ai.Caller)
             ' LLMCaller 只在 Messages 为空时才用 SystemPrompt, 之后各轮沿用历史里第一轮的。
-            ' 提示词每轮都变 (现场、权限、技能库), 所以自己放在开头; 历史里不留 system 消息 (见 HistoryTrimmer)
+            ' 提示词在一段对话里固定 (丢掉历史时会补一条, 见 Send), 所以自己放在开头; 历史里不留 system 消息 (见 HistoryTrimmer)
             Dim msgs As New JArray(New JObject From {{"role", "system"}, {"content", turn.Prompt}})
             For Each m In turn.History
                 msgs.Add(m.DeepClone())
@@ -590,7 +644,7 @@ Namespace AI
             Fx.Set(c, "stream", True)
             Fx.Set(c, "SSEStreamHandler", New Action(Of String, String)(Sub(k, s) OnChunk(turn, c, k, s)))
             Fx.Set(c, "ToolExecutor", New Func(Of String, JObject, String)(Function(n, a) RunTool(turn, n, a)))
-            For Each def In turn.Tools.Definitions()
+            For Each def In turn.Definitions
                 Llm.AddJsonTool(c, def.ToString(Newtonsoft.Json.Formatting.None))
             Next
             Return c
@@ -647,6 +701,12 @@ Namespace AI
                 Dim outcome As ToolOutcome = Nothing
                 Dim failure As String = Nothing
                 Try
+                    ' 给模型的定义固定在这段对话的第一轮, 执行按这一轮的权限: 两边都有的才能调
+                    If Not turn.ToolNames.Contains(If(name, "")) Then
+                        Throw New ToolArgumentException("没有名为 " & name & " 的工具。")
+                    ElseIf Not turn.Tools.Owns(name) Then
+                        Throw New ToolArgumentException("工具 " & name & " 现在不能用了 (权限或配置已变), 请告诉用户, 不要用别的工具代替。")
+                    End If
                     outcome = turn.Tools.Execute(name, args, ctx)
                 Catch ex As ToolArgumentException
                     failure = ex.Message
@@ -697,6 +757,10 @@ Namespace AI
                 If history IsNot Nothing Then
                     _history = history
                     If turn.Scene IsNot Nothing Then _lastScene = turn.Scene
+                    ' 历史换成了这一轮的, 提示词和工具定义也固定成这一轮的
+                    _prompt = turn.BasePrompt
+                    _toolDefs = turn.Definitions
+                    If turn.Dropped Then _dropped = True
                 End If
                 ' 以最终结果为准, 流式拼出来的只是过程
                 If result <> "" Then turn.Message("text") = result
@@ -785,8 +849,10 @@ Namespace AI
         Public Who As Who
         Public Tools As Toolbox
         Public Prompt As String
-        ''' 当前现场 (附在用户消息里); 不带现场时为 Nothing, 带现场但没有可说的时为空串。
+        ''' 当前现场 (附在用户消息里, 见 Scene.Compose): 总有日期; 还有提问的人 (IncludeScene 时) 和用户在看什么。
         Public Scene As String
+        ''' 面板底部显示的用户在看什么 (SetScene 指定的, 或按内置规则); 为空不显示。
+        Public SceneLabel As String
     End Class
 
     ''' 在狐表主界面里筛出某张表的若干行。只在界面线程上调用。

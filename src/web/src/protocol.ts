@@ -141,8 +141,10 @@ export interface Message {
 
 /** DLL → 网页 */
 export type HostEvent =
-  | { type: "snapshot"; config: Config; busy: boolean; messages: Message[]; draft?: Attachment[] }
+  | { type: "snapshot"; config: Config; busy: boolean; messages: Message[]; draft?: Attachment[]; scene?: string }
   | { type: "draft"; draft: Attachment[] }
+  /** 用户在看什么 (ai.SetScene 指定的, 或按内置规则), 显示在面板底部; 空串不显示 */
+  | { type: "scene"; label: string }
   | { type: "notice"; text: string; level?: "error" | "info" }
   | { type: "config"; config: Config }
   | { type: "busy"; busy: boolean }
@@ -157,6 +159,8 @@ export type HostEvent =
 /** 网页 → DLL */
 export type WebMessage =
   | { type: "ready" }
+  /** 面板获得焦点: DLL 重读用户在看什么, 回 scene */
+  | { type: "focus" }
   | { type: "send"; text: string }
   | { type: "cancel" }
   | { type: "newChat" }
@@ -187,6 +191,8 @@ export interface State {
   messages: Message[];
   draft: Attachment[];
   notices: Notice[];
+  /** 面板底部显示的用户在看什么; 空串不显示 */
+  scene: string;
 }
 
 export const initialState: State = {
@@ -196,6 +202,7 @@ export const initialState: State = {
   messages: [],
   draft: [],
   notices: [],
+  scene: "",
 };
 
 let noticeSeq = 0;
@@ -209,9 +216,19 @@ export function reduce(state: State, evt: HostEvent | LocalAction): State {
     case "batch":
       return evt.events.reduce<State>(reduce, state);
     case "snapshot":
-      return { ...state, connected: true, config: evt.config, busy: evt.busy, messages: evt.messages, draft: evt.draft ?? [] };
+      return {
+        ...state,
+        connected: true,
+        config: evt.config,
+        busy: evt.busy,
+        messages: evt.messages,
+        draft: evt.draft ?? [],
+        scene: evt.scene ?? "",
+      };
     case "draft":
       return { ...state, draft: evt.draft };
+    case "scene":
+      return { ...state, scene: evt.label };
     case "notice":
     case "_notice":
       return { ...state, notices: [...state.notices.slice(-2), { id: ++noticeSeq, text: evt.text, level: evt.level ?? "error" }] };

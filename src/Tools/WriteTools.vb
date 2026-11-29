@@ -20,16 +20,20 @@ Namespace AI
         Private ReadOnly _tables As List(Of TableInfo)
         Private ReadOnly _writable As List(Of TableInfo)
         Private ReadOnly _files As AttachmentStore
+        Private ReadOnly _canImport As Boolean
 
-        Public Sub New(tables As List(Of TableInfo), files As AttachmentStore)
+        ''' canImport: 允许用户发表格文件 (ProAI.AllowFiles)。允许就一直有 import_rows, 不等用户上传了才出现:
+        ''' 工具定义在对话中途变了, 整段历史的前缀缓存都会失效。
+        Public Sub New(tables As List(Of TableInfo), files As AttachmentStore, canImport As Boolean)
             _tables = tables
             _writable = tables.Where(Function(t) t.CanWrite).ToList()
             _files = files
+            _canImport = canImport
         End Sub
 
         Public Function Owns(name As String) As Boolean Implements IToolSet.Owns
             If _writable.Count = 0 Then Return False
-            If name = IMPORT Then Return _files IsNot Nothing AndAlso _files.HasSheets
+            If name = IMPORT Then Return _canImport AndAlso _files IsNot Nothing
             Return name = ADD OrElse name = UPDATE
         End Function
 
