@@ -24,8 +24,6 @@ Namespace AI
         Private _history As New JArray()
         Private _turn As Turn
         Private _seq As Integer
-        ' 这段对话是谁的 (Who.Key)。换人时清掉, 上一个人查到的数据不留在历史里
-        Private _owner As String
         ' 丢掉过整轮历史: 提示词里告诉模型更早的对话已省略。只省略了工具结果、思考过程不算, 占位文字已经说明
         Private _dropped As Boolean
         ' 历史里最近一次给模型的现场; Nothing: 还没给过, 或给过的那轮已被裁掉
@@ -33,6 +31,8 @@ Namespace AI
         ' 这段对话固定下来的系统提示词 (不含丢掉历史的那条补充) 和工具定义; Nothing: 还没有完成过一轮。见 Send
         Private _prompt As String
         Private _toolDefs As List(Of JObject)
+        ' 这段对话的编号, 每次新对话 (ClearLocked) 加一。fill_form 靠它只接着填本段对话里新建、还没保存的单
+        Private _conversation As Integer
         ' 面板底部显示的用户在看什么 (ProAI.RefreshScene 更新); 不属于某段对话, 新对话不清
         Private _sceneLabel As String = ""
         ' 上传过的文件 (整段对话可用) 和还没发出去的附件
@@ -41,7 +41,7 @@ Namespace AI
         ' 等用户点确认的工具调用、可以在狐表中打开的工具结果, 按工具 id
         Private ReadOnly _pending As New Dictionary(Of String, PendingConfirm)
         Private ReadOnly _opens As New Dictionary(Of String, OpenTarget)
-        ' 这段对话里查出的、可以画图的结果 (make_chart、表格卡片上的 "画图"); 新对话、换人时清空
+        ' 这段对话里查出的、可以画图的结果 (make_chart、表格卡片上的 "画图"); 新对话时清空
         Private ReadOnly _results As New ResultStore()
 
         Public Sub New(ai As ProAI, outbox As Outbox)
@@ -68,6 +68,8 @@ Namespace AI
             Public ToolNames As HashSet(Of String)
             ''' 给模型的历史丢掉过整轮 (这轮或之前)。这轮完成后记为这段对话的
             Public Dropped As Boolean
+            ''' 这轮属于哪段对话 (_conversation)
+            Public Conversation As Integer
             Public History As JArray
             Public Log As JObject
             ' 下面几个跨线程读写
@@ -190,14 +192,23 @@ Namespace AI
             End SyncLock
         End Sub
 
+        ''' 当前这段对话的编号 (见 ToolContext.Conversation)。
+        Public ReadOnly Property Conversation As Integer
+            Get
+                SyncLock _lock
+                    Return _conversation
+                End SyncLock
+            End Get
+        End Property
+
         Private Sub ClearLocked()
+            _conversation += 1
             _messages.Clear()
             _history = New JArray()
             _dropped = False
             _lastScene = Nothing
             _prompt = Nothing
             _toolDefs = Nothing
-            _owner = Nothing
             _files.Clear()
             _draft.Clear()
             _opens.Clear()
@@ -339,11 +350,9 @@ Namespace AI
             If attachments.Count > 0 Then turn.Log("files") = New JArray(attachments.Select(Function(a) a.Name).Cast(Of Object)().ToArray())
 
             SyncLock _lock
-                ' 换了人: 清掉上一个人的对话再开始
-                If setup IsNot Nothing AndAlso _owner IsNot Nothing AndAlso _owner <> setup.Who.Key Then ClearLocked()
-                If setup IsNot Nothing Then _owner = setup.Who.Key
+                turn.Conversation = _conversation
                 If problem Is Nothing Then
-                    ' 一段对话完成过一轮后, 系统提示词和工具定义就固定下来, 新对话 (NewChat、换人) 才换:
+                    ' 一段对话完成过一轮后, 系统提示词和工具定义就固定下来, 新对话 (NewChat) 才换:
                     ' 两者都在整段历史前面, 改一个字整段缓存都失效。所以系统说明、技能库概况、新放行的表和工具都从下一段对话起生效。
                     ' 只是给模型看的定义固定, 执行时仍按这一轮的权限 (turn.Tools) 检查, 收回的工具调不了 (见 RunTool)。
                     turn.BasePrompt = If(_prompt, setup.Prompt)
@@ -540,11 +549,6 @@ Namespace AI
             Dim messageId As String = Nothing
             Dim tool As JObject = Nothing
             SyncLock _lock
-                ' 换了人: 上一个人查出的结果不能再画, 对话一并清掉
-                If _owner IsNot Nothing AndAlso _owner <> who.Key Then
-                    ClearLocked()
-                    Return "已换了用户, 之前查出的结果不能再画图, 请重新提问。"
-                End If
                 For Each m In _messages
                     Dim tools = TryCast(m("tools"), JArray)
                     If tools Is Nothing Then Continue For
@@ -697,7 +701,7 @@ Namespace AI
                             End If
                         End SyncLock
                     End Sub,
-                    _files, If(_ai.AllowCharts, _results, Nothing))
+                    _files, If(_ai.AllowCharts, _results, Nothing), turn.Conversation)
                 Dim outcome As ToolOutcome = Nothing
                 Dim failure As String = Nothing
                 Try

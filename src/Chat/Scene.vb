@@ -13,7 +13,7 @@ Namespace AI
             Me.Roles = SplitRoles(roles)
         End Sub
 
-        ''' 换人判定用: 用户名或角色变了就是另一个人。
+        ''' SetUser 判定换人用: 用户名或角色变了就是另一个人。
         Public ReadOnly Property Key As String
             Get
                 Return Name & "|" & String.Join(",", Roles.Select(Function(r) r.ToLowerInvariant()).OrderBy(Function(r) r, StringComparer.Ordinal))
@@ -96,12 +96,32 @@ Namespace AI
             Return New SceneLocation With {.Text = sb.ToString(), .Label = String.Join(" · ", label)}
         End Function
 
+        ''' 主界面当前表的 DataTable 名; 没有或读不到时为 Nothing。
+        Public Shared Function CurrentTableName() As String
+            Try
+                Dim t = Fx.Global("CurrentTable")
+                If t Is Nothing Then Return Nothing
+                Dim dt = Fx.Get(t, "DataTable")
+                Return If(dt Is Nothing, Nothing, Fx.GetStr(dt, "Name"))
+            Catch
+                Return Nothing
+            End Try
+        End Function
+
         ''' 开发者给的现场内容: 统一换行, 去掉能冒充现场边界的标签。开发者写的内容可信, 其余照原样。
         Public Shared Function FromDeveloper(text As String) As String
             If String.IsNullOrWhiteSpace(text) Then Return ""
             Dim s = text.Replace(vbCrLf, vbLf).Replace(vbCr, vbLf).Trim(ChrW(10), " "c)
-            s = s.Replace("<当前现场>", "‹当前现场›").Replace("</当前现场>", "‹/当前现场›")
-            Return s & vbLf
+            Return Unfence(s) & vbLf
+        End Function
+
+        ' 现场边界的标签 (含 "< /当前现场 >" 这类带空格的写法)
+        Private Shared ReadOnly Fence As New System.Text.RegularExpressions.Regex("<(\s*/?\s*当前现场\s*)>")
+
+        ''' 把能冒充现场边界的 <当前现场>、</当前现场> 换成 ‹当前现场›; 其余尖括号照原样, 不改动数据。
+        Public Shared Function Unfence(s As String) As String
+            If String.IsNullOrEmpty(s) Then Return If(s, "")
+            Return Fence.Replace(s, "‹$1›")
         End Function
 
         ''' 开发者给的显示名称: 一行。
@@ -110,9 +130,10 @@ Namespace AI
             Return text.Replace(vbCrLf, " ").Replace(vbLf, " ").Replace(vbCr, " ").Trim()
         End Function
 
-        ' 去掉换行、转义尖括号: 换行会打乱现场的格式, 尖括号可能拼出 </当前现场> 冒充用户的话
+        ' 去掉换行、拆掉现场边界的标签: 换行会打乱现场的格式, </当前现场> 能冒充用户的话。
+        ' 只换标签, 不动别的尖括号: 行里的值模型会拿去当查询条件, 改了就对不上库里的数据
         Private Shared Function Clean(s As String) As String
-            Return s.Replace(vbCrLf, " ").Replace(vbLf, " ").Replace(vbCr, " ").Replace("<", "‹").Replace(">", "›").Trim()
+            Return Unfence(s.Replace(vbCrLf, " ").Replace(vbLf, " ").Replace(vbCr, " ")).Trim()
         End Function
 
         Private Shared Sub AppendCurrentTable(sb As StringBuilder, label As List(Of String), tables As List(Of TableInfo))

@@ -1,7 +1,7 @@
 Namespace AI
 
     ''' 本次对话里查出的、可以画图的结果, 按 result_id (r1、r2…) 引用。
-    ''' 只在这段对话里有效: 新对话、换了用户时清空 (ChatSession.ClearLocked), 编号不复用。线程安全。
+    ''' 只在这段对话里有效: 新对话 (含 SetUser 换了人) 时清空 (ChatSession.ClearLocked), 编号不复用。线程安全。
     Friend NotInheritable Class ResultStore
         ''' 最多留几份; 更早的要重新查询。
         Private Const MAX_KEEP As Integer = 30

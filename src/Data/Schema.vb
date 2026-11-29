@@ -170,6 +170,18 @@ Namespace AI
             Return res
         End Function
 
+        ''' 只读这个用户能看的某一张表 (表名是 DataTable 的名字), 不含关联和明细; 没放行或没有这张表时为空表。
+        ''' 给现场用: 面板每次获得焦点都要读, 不必把所有表都读一遍。
+        Public Function ReadOne(tables As AITables, who As Who, name As String) As List(Of TableInfo)
+            Dim res As New List(Of TableInfo)
+            If String.IsNullOrEmpty(name) Then Return res
+            Dim access = tables.VisibleTo(who).FirstOrDefault(Function(a) a.Name = name)
+            If access Is Nothing Then Return res
+            Dim info = ReadTable(access.Name, access)
+            If info IsNot Nothing Then res.Add(info)
+            Return res
+        End Function
+
         Private Function ReadTable(name As String, rule As TableAccess) As TableInfo
             Dim dt = Fx.DataTable(name)
             If dt Is Nothing Then Return Nothing

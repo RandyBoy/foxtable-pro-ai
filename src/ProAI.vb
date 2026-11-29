@@ -191,7 +191,7 @@ Public NotInheritable Class ProAI
     Public ReadOnly Property QuickQuestions As IList(Of String)
 
     ''' 追加给 AI 的说明 (口径、术语等), 放进系统提示词。
-    ''' 一段对话里系统提示词是固定的: 改了从下一段对话 (NewChat 或换人) 起生效。日期、谁在问不用写, 系统会给。
+    ''' 一段对话里系统提示词是固定的: 改了从下一段对话 (NewChat, 或 SetUser 换了人) 起生效。日期、谁在问不用写, 系统会给。
     Public Property Instructions As String = ""
 
     ''' 查询明细时最多返回多少行, 默认 100。
@@ -229,9 +229,15 @@ Public NotInheritable Class ProAI
     Public Property MaxContextChars As Integer = 60000
 
     ''' 指定谁在问 (用户名和角色), 不再取狐表登录用户。如 ai.SetUser("张三", "销售", "华东区")。
-    ''' 用户名给 Nothing 则恢复为狐表登录用户。换了人会自动开始新对话。
+    ''' 用户名给 Nothing 则恢复为狐表登录用户。换了人 (用户名或角色变了) 会自动开始新对话, 上一个人查到的数据不留在历史里。
     Public Sub SetUser(name As String, ParamArray roles() As String)
+        Dim before = CurrentWho().Key
         _user = If(name Is Nothing, Nothing, New Who(name, roles))
+        If _disposed Then Return
+        If CurrentWho().Key <> before Then
+            _session.NewChat()
+            RefreshScene()
+        End If
     End Sub
 
     Private _user As Who
@@ -352,11 +358,11 @@ Public NotInheritable Class ProAI
     End Function
 
     ''' 用户在看什么: SetScene 指定了的以它为准, 没指定的按内置规则 (IncludeScene 时自动读窗口、表和行)。只在界面线程上调用。
-    ''' tables: 这个人能看的表; 只在要自动读时才用, 给 Nothing 时现读。
+    ''' tables: 这个人能看的表; 只在要自动读时才用, 给 Nothing 时只现读主界面当前那一张 (RefreshScene 每次面板获得焦点都调, 不读全部表)。
     Friend Function CurrentLocation(w As Who, Optional tables As List(Of TableInfo) = Nothing) As SceneLocation
         Dim auto As SceneLocation = Nothing
         If IncludeScene AndAlso (_sceneLabel Is Nothing OrElse _sceneText Is Nothing) Then
-            auto = Scene.Locate(HostWindowName(), If(tables, SchemaReader.Read(_tables, w)))
+            auto = Scene.Locate(HostWindowName(), If(tables, SchemaReader.ReadOne(_tables, w, Scene.CurrentTableName())))
         End If
         Return New SceneLocation With {
             .Text = If(_sceneText IsNot Nothing, Scene.FromDeveloper(_sceneText), If(auto Is Nothing, "", auto.Text)),
@@ -560,7 +566,7 @@ Public NotInheritable Class ProAI
                                        preview = p
                                        Return approve
                                    End Function, Function() False, Sub(e)
-                                                                   End Sub, _session.Files, If(_allowCharts, _session.Results, Nothing))
+                                                                   End Sub, _session.Files, If(_allowCharts, _session.Results, Nothing), _session.Conversation)
         Dim res As New JObject()
         Try
             Dim actual = {name, ToolSpec.ToolNameOf("fn_", name), ToolSpec.ToolNameOf("my_", name)}.FirstOrDefault(Function(n) setup.Tools.Owns(n))

@@ -71,7 +71,8 @@ Namespace AI
             Dim formName = CStr(args("form"))
             Dim f = _forms.FirstOrDefault(Function(x) String.Equals(x.Name, If(formName, "").Trim(), StringComparison.OrdinalIgnoreCase))
             If f Is Nothing Then Throw New ToolArgumentException(If(formName, "(未给)") & " 不是可填写的窗口。可填写的窗口: " & String.Join("、", _forms.Select(Function(x) x.Name)))
-            Dim res = UiThread.Run(Function() DoFill(f.Name, args))
+            Dim conversation = If(ctx Is Nothing, 0, ctx.Conversation)
+            Dim res = UiThread.Run(Function() DoFill(f.Name, args, conversation))
             If res.Log IsNot Nothing Then ctx.Wrote(res.Log)
             Return res.Outcome
         End Function
@@ -81,7 +82,8 @@ Namespace AI
             Public Log As JObject
         End Class
 
-        Private Function DoFill(formName As String, args As JObject) As FillResult
+        ''' conversation: 这段对话的编号, 不给 mode 时只接着填这段对话里新建的单。
+        Private Function DoFill(formName As String, args As JObject, conversation As Integer) As FillResult
             Dim form = FormReader.Open(formName)
             Dim layout = FormReader.Inspect(formName)
             If layout Is Nothing Then Throw New ToolArgumentException("窗口 " & formName & " 没能打开。")
@@ -103,15 +105,18 @@ Namespace AI
             Dim skipped As New List(Of String)
             Dim problems As New List(Of String)
             Dim newRows As New List(Of Object)
-            ' 不给 mode 时, 窗口当前是本次对话刚新建、还没保存的单就接着填它:
+            ' 不给 mode 时, 窗口当前是本段对话刚新建、还没保存的单就接着填它:
             ' 填完用户说 "客户改成李四", 模型再调用时常不带 mode, 默认新建会多出一张单。
+            ' 只认本段对话的: 开了新对话后不会把上一段对话留下的草稿当成这张单改掉。接着填时在结果里说明, 模型能发现填错了单
             Dim mode = If(CStr(args("mode")), "").Trim().ToLowerInvariant()
+            Dim continued = False
             Dim dr As Object = Nothing
             If layout.BindTable IsNot Nothing Then
                 Dim tbl = DirectCast(Fx.Item(Fx.Global("Tables"), layout.BindTable), Foxtable.Table)
                 Dim cur = Fx.Get(tbl, "Current")
                 If mode <> "new" AndAlso mode <> "current" Then
-                    mode = If(cur IsNot Nothing AndAlso _tracker.IsPending(formName, Fx.Get(cur, "DataRow")), "current", "new")
+                    continued = cur IsNot Nothing AndAlso _tracker.IsPending(formName, Fx.Get(cur, "DataRow"), conversation)
+                    mode = If(continued, "current", "new")
                 End If
                 If mode = "current" Then
                     If cur Is Nothing Then Throw New ToolArgumentException("窗口 " & formName & " 现在没有当前单据, 用 mode=new。")
@@ -195,10 +200,11 @@ Namespace AI
                     Next
                 End If
             End If
-            If newRows.Count > 0 Then _tracker.Track(formName, newRows)
+            If newRows.Count > 0 Then _tracker.Track(formName, newRows, conversation)
             FormReader.Activate(form)
 
             Dim res As New JObject From {{"form", formName}, {"filled", filled}}
+            If continued Then res("target") = "本次对话里前面填的、还没保存的那张单 (没给 mode, 接着填它)"
             If detailCount > 0 Then res("details_filled") = detailCount
             If skipped.Count > 0 Then
                 res("skipped") = New JArray(skipped.Cast(Of Object)().ToArray())
@@ -206,6 +212,7 @@ Namespace AI
             End If
             If problems.Count > 0 Then res("problems") = New JArray(problems.Cast(Of Object)().ToArray())
             res("message") = "已填入窗口「" & formName & "」, 还没有保存。请用户核对, 确认无误后点窗口里的保存按钮; 你不能替用户保存。" &
+                             If(continued, "这次填到了前面那张还没保存的单上; 如果用户要的是另录一张, 告诉用户刚才那张单被改了, 请用户核对, 再用 mode=new 录新的。", "") &
                              "接着改这张单就再调用 fill_form (不给 mode 会填到这张单上), 另录一张才用 mode=new。" &
                              If(skipped.Count > 0, "窗口里没有这些字段, 没填: " & String.Join("、", skipped) & "。", "") &
                              If(problems.Count > 0, "有些字段没填成, 见 problems, 告诉用户手动补上。", "")
@@ -388,12 +395,19 @@ Namespace AI
     Friend NotInheritable Class FormFillTracker
         Implements IDisposable
 
-        Private ReadOnly _items As New List(Of Tuple(Of String, List(Of Object)))
+        Private NotInheritable Class TrackedRows
+            Public Form As String
+            Public Rows As List(Of Object)
+            ''' 在哪段对话里新建的 (ToolContext.Conversation)
+            Public Conversation As Integer
+        End Class
+
+        Private ReadOnly _items As New List(Of TrackedRows)
         Private _timer As Windows.Forms.Timer
 
-        ''' 在界面线程上调用。
-        Public Sub Track(form As String, rows As List(Of Object))
-            _items.Add(Tuple.Create(form, rows))
+        ''' 在界面线程上调用。conversation: 在哪段对话里新建的。
+        Public Sub Track(form As String, rows As List(Of Object), conversation As Integer)
+            _items.Add(New TrackedRows With {.Form = form, .Rows = rows, .Conversation = conversation})
             If _timer Is Nothing Then
                 _timer = New Windows.Forms.Timer With {.Interval = 1000}
                 AddHandler _timer.Tick, AddressOf Tick
@@ -403,10 +417,10 @@ Namespace AI
 
         Private Sub Tick(sender As Object, e As EventArgs)
             For Each entry In _items.ToList()
-                Dim pending = entry.Item2.Where(Function(r) IsAdded(r)).ToList()
+                Dim pending = entry.Rows.Where(Function(r) IsAdded(r)).ToList()
                 Dim opened = True
                 Try
-                    opened = Equals(Fx.TryGet(FormReader.FormOf(entry.Item1), "Opened"), True)
+                    opened = Equals(Fx.TryGet(FormReader.FormOf(entry.Form), "Opened"), True)
                 Catch
                     opened = False
                 End Try
@@ -426,12 +440,13 @@ Namespace AI
             If _items.Count = 0 Then _timer.Stop()
         End Sub
 
-        ''' row 是不是在这个窗口里新建、还没保存的行。在界面线程上调用。
-        Public Function IsPending(form As String, row As Object) As Boolean
+        ''' row 是不是在这段对话里、这个窗口里新建、还没保存的行。在界面线程上调用。
+        Public Function IsPending(form As String, row As Object, conversation As Integer) As Boolean
             Dim target = BaseOf(row)
             If target Is Nothing Then Return False
-            Return _items.Any(Function(e) String.Equals(e.Item1, form, StringComparison.OrdinalIgnoreCase) AndAlso
-                                          e.Item2.Any(Function(r) BaseOf(r) Is target AndAlso IsAdded(r)))
+            Return _items.Any(Function(e) e.Conversation = conversation AndAlso
+                                          String.Equals(e.Form, form, StringComparison.OrdinalIgnoreCase) AndAlso
+                                          e.Rows.Any(Function(r) BaseOf(r) Is target AndAlso IsAdded(r)))
         End Function
 
         Private Shared Function BaseOf(r As Object) As DataRow
